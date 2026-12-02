@@ -17,6 +17,7 @@ import psutil
 from playwright.async_api import Error as PlaywrightError, Page, async_playwright, expect
 
 from task_manager.manager import ProgressCallback, Task
+from application import linux_host
 from application.report import build_report, save_report
 
 
@@ -320,12 +321,12 @@ async def _report(page: Page, dialogs: list[str], question: str | None = None) -
 
 class IntelAvatarAnalyzer:
     async def execute(self, task: Task, progress: ProgressCallback) -> dict[str, Any]:
-        if sys.platform != "win32":
-            raise RuntimeError("IntelAvatar requires Windows and an interactive desktop.")
+        if sys.platform != "linux" and sys.platform != "win32":
+            raise RuntimeError("Require to have Windows locally or Linux host for interactive desktop remotely.")
         source = Path(task.payload["source_path"]).resolve(strict=True)
         if not source.is_file():
             raise ValueError("IntelAvatar input must be a file.")
-        if source.suffix.casefold() != ".zip":
+        if source.suffix.casefold() != ".log":
             raise ValueError("IntelAvatar currently requires a ZIP file containing Wi-Fi ETL logs.")
         if any(re.fullmatch(r"0[01]\d{6}", part) for part in source.parts[:-1]):
             raise ValueError("IntelAvatar input path contains an IPS case folder; use a path without a case number to record no case.")
@@ -336,6 +337,17 @@ class IntelAvatarAnalyzer:
         time_value = str(fields.get("time", "")).strip()
         when = _issue_time(time_value) if time_value else None
         await progress(1, "Waiting for exclusive access to IntelAvatar")
+        if sys.platform == "linux":
+            output, error, exit_status = await linux_host.run_on_available_host("dir git\\", "Windows")
+
+            completed = {
+                "text": output,
+                "report": "",
+                "files": "",
+                "warnings": "",
+                }
+            return completed
+
         async with _AVATAR_LOCK, _watch_explorers(source) as warnings:
             if _running_avatars():
                 raise RuntimeError("IntelAvatar is already running. Close it before starting this task.")
