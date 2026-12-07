@@ -8,6 +8,24 @@ const serviceStatus = document.querySelector("#service-status");
 const stateDot = document.querySelector(".state-dot");
 const tasks = new Map();
 const sockets = new Map();
+const applicationFields = new Map();
+const applicationAvailability = new Map();
+const applicationPrimaryOptional = new Map();
+const fieldDrafts = new Map();
+let activeApplication = "";
+
+function renderApplicationFields() {
+  if (activeApplication) {
+    fieldDrafts.set(activeApplication, [...fieldContainer.children]);
+  }
+  activeApplication = applicationSelect.value;
+  const definitions = applicationFields.get(activeApplication) || [];
+  fieldContainer.replaceChildren(...(fieldDrafts.get(activeApplication) || definitions.map(makeField)));
+  const preview = activeApplication && applicationAvailability.get(activeApplication) === false;
+  document.querySelector("#application-preview").hidden = !preview;
+  submitButton.disabled = Boolean(preview);
+  showError("");
+}
 
 function showError(message) {
   formError.textContent = message;
@@ -35,6 +53,9 @@ function makeField(definition) {
   control.required = definition.required;
   if (definition.type === "textarea") {
     control.rows = 5;
+  } else if (definition.type === "zip") {
+    control.type = "file";
+    control.accept = ".zip,application/zip";
   } else {
     control.type = "text";
     control.autocomplete = "off";
@@ -42,7 +63,7 @@ function makeField(definition) {
   }
   const hint = document.createElement("small");
   hint.className = "field-hint";
-  hint.textContent = `Up to ${definition.max_length} characters`;
+  hint.textContent = definition.type === "zip" ? "ZIP files only" : `Up to ${definition.max_length} characters`;
   wrapper.append(label, control, hint);
   return wrapper;
 }
@@ -226,10 +247,15 @@ async function initialize() {
     const response = await fetch("/api/form-config");
     if (!response.ok) throw new Error("Could not load form settings.");
     const config = await response.json();
-    fieldContainer.replaceChildren(...config.fields.map(makeField));
+    applicationFields.clear();
+    applicationAvailability.clear();
+    applicationPrimaryOptional.clear();
     applicationSelect.replaceChildren(new Option("Select an application", ""));
     for (const application of config.applications) {
       applicationSelect.add(new Option(application.name, application.id));
+      applicationFields.set(application.id, application.fields);
+      applicationAvailability.set(application.id, application.enabled !== false);
+      applicationPrimaryOptional.set(application.id, application.primary_optional === true);
     }
     if (!config.applications.length) throw new Error("No applications are available. Contact an administrator.");
     applicationSelect.disabled = false;
@@ -243,6 +269,7 @@ async function initialize() {
 }
 
 document.querySelectorAll('input[name="source-kind"]').forEach((input) => input.addEventListener("change", updateSourceView));
+applicationSelect.addEventListener("change", renderApplicationFields);
 document.querySelector("#upload-file").addEventListener("change", (event) => {
   const file = event.target.files[0];
   document.querySelector("#file-label").textContent = file ? file.name : "Choose one file";
@@ -253,20 +280,27 @@ document.querySelector("#refresh-tasks").addEventListener("click", () => loadTas
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   showError("");
+  if (applicationAvailability.get(applicationSelect.value) === false) return showError("This application is a preview only; its backend is not connected.");
   const sourceKind = selectedSourceKind();
   const sourceValue = sourceKind === "url" ? document.querySelector("#source-url").value.trim() : sourceKind === "shared" ? document.querySelector("#shared-path").value.trim() : "";
-  const fields = Object.fromEntries([...fieldContainer.querySelectorAll("input[name], textarea[name]")].map((control) => [control.name, control.value]));
+  const controls = [...fieldContainer.querySelectorAll("input[name], textarea[name]")];
+  const fields = Object.fromEntries(controls.filter((control) => control.type !== "file").map((control) => [control.name, control.value]));
   const data = new FormData();
+  const zipReport = controls.find((control) => control.name === "sleep_study_report" && control.type === "file" && control.files.length);
+  const primaryOptional = applicationPrimaryOptional.get(applicationSelect.value) === true && Boolean(zipReport);
   if (!applicationSelect.value) return showError("Select an application.");
   data.set("application_id", applicationSelect.value);
   data.set("source_kind", sourceKind);
   data.set("source_value", sourceValue);
   data.set("fields_json", JSON.stringify(fields));
+  controls.filter((control) => control.type === "file" && control.files.length).forEach((control) => {
+    data.set(`file_field:${control.name}`, control.files[0], control.files[0].name);
+  });
   if (sourceKind === "upload") {
     const file = document.querySelector("#upload-file").files[0];
-    if (!file) return showError("Choose a file first.");
-    data.set("upload", file, file.name);
-  } else if (!sourceValue) {
+    if (!file && !primaryOptional) return showError("Choose a file first.");
+    if (file) data.set("upload", file, file.name);
+  } else if (!sourceValue && !primaryOptional) {
     return showError(sourceKind === "url" ? "Enter a file URL." : "Enter a Shared Folder file path.");
   }
   submitButton.disabled = true;
@@ -275,16 +309,17 @@ form.addEventListener("submit", async (event) => {
     const response = await fetch("/api/tasks", { method: "POST", body: data, credentials: "same-origin" });
     const result = await response.json();
     if (!response.ok) throw new Error(result.detail || "Task submission failed.");
-    result.source_name = sourceKind === "upload" ? document.querySelector("#upload-file").files[0].name : sourceValue;
+    result.source_name = sourceKind === "upload" ? document.querySelector("#upload-file").files[0]?.name || zipReport?.files[0].name : sourceValue || zipReport?.files[0].name;
     updateTask(result);
     showToast("Task submitted.");
     document.querySelector("#upload-file").value = "";
+    controls.filter((control) => control.type === "file").forEach((control) => { control.value = ""; });
     document.querySelector("#file-label").textContent = "Choose one file";
     document.querySelector("#file-hint").textContent = "Any file type";
   } catch (error) {
     showError(error.message);
   } finally {
-    submitButton.disabled = false;
+    submitButton.disabled = applicationAvailability.get(applicationSelect.value) === false;
     submitButton.querySelector("span").textContent = "Submit analysis";
   }
 });

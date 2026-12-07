@@ -39,7 +39,7 @@
         <button id="logout-button" class="secondary-button" type="button">Sign out</button>
       </div>
       <p id="settings-message" class="settings-message" role="status" hidden></p>
-      <form id="settings-form" class="settings-form">
+      <form id="settings-form" class="settings-form" novalidate>
         <section class="settings-section">
           <div class="section-heading"><span class="section-index">01</span><div><h2>Network</h2><p>DNS name, bind address, and port</p></div></div>
           <div class="settings-grid three-columns">
@@ -70,23 +70,25 @@
         </section>
 
         <section class="settings-section">
-          <div class="section-heading"><span class="section-index">04</span><div><h2>Applications</h2><p>Routing terms, per-app concurrency, and timeout</p></div></div>
-          <div id="applications-list" class="editor-list"></div>
-          <button id="add-application" class="text-button" type="button">＋ Add application</button>
-          <p class="muted-note">Only the demo adapter is registered. Connect your desktop application in application/analyzer.py.</p>
+          <div class="section-heading"><span class="section-index">04</span><div><h2>Adapters</h2><p>Each adapter has its own backend and input fields. New adapters are not connected until implemented.</p></div></div>
+          <label class="adapter-selector"><span class="field-label">Adapter</span><select id="adapter-select"></select></label>
+          <p id="adapter-error" class="form-error" role="alert" hidden></p>
+          <div id="adapters-list" class="editor-list"></div>
+          <p class="muted-note">Edit an adapter's display name without changing its ID or application assignments. Existing IDs cannot be changed. Switching adapters keeps unsaved changes; save settings to apply all changes.</p>
         </section>
 
         <section class="settings-section">
-          <div class="section-heading"><span class="section-index">05</span><div><h2>Input fields</h2><p>Configure labels, validation, and character limits</p></div></div>
-          <div id="fields-list" class="editor-list"></div>
-          <button id="add-field" class="text-button" type="button">＋ Add field</button>
+          <div class="section-heading"><span class="section-index">05</span><div><h2>Applications</h2><p>Choose an adapter, routing terms, concurrency, and timeout</p></div></div>
+          <div id="applications-list" class="editor-list"></div>
+          <button id="add-application" class="text-button" type="button">＋ Add application</button>
+          <p class="muted-note">Disabled legacy applications without an adapter must be assigned one before enabling.</p>
         </section>
 
         <div class="save-row"><span>Files are retained for 5 days; text records are kept indefinitely.</span><button class="primary-button" type="submit"><span>Save settings</span><span class="button-arrow" aria-hidden="true">↗</span></button></div>
       </form>
 
       <section class="settings-section test-section">
-        <div class="section-heading"><span class="section-index">06</span><div><h2>Administrator test</h2><p>Run the same workflow used by regular submissions</p></div></div>
+        <div class="section-heading"><span class="section-index">06</span><div><h2>Administrator test</h2><p>Run the same workflow used by regular submissions. Save settings before testing changes.</p></div></div>
         <form id="test-form" class="test-form">
           <label><span class="field-label">Application</span><select id="test-application"></select></label>
           <label><span class="field-label">Test file</span><input id="test-file" type="file" required></label>

@@ -3,6 +3,37 @@ const settingsView = document.querySelector("#settings-view");
 const settingsForm = document.querySelector("#settings-form");
 const messageBox = document.querySelector("#settings-message");
 let currentSettings = null;
+let nextAdapterKey = 0;
+let selectedAdapterKey = "";
+const adapterSelect = document.querySelector("#adapter-select");
+const adapterError = document.querySelector("#adapter-error");
+const newAdapterOption = "__new_adapter__";
+
+function adapterRows() {
+  return [...document.querySelectorAll("#adapters-list .adapter-row")];
+}
+
+function adapterLabel(row) {
+  const id = row.querySelector('[data-key="id"]').value.trim();
+  const name = row.querySelector('[data-key="name"]').value.trim();
+  return `${name || "New adapter"} (${id || "no ID"})`;
+}
+
+function selectAdapter(key) {
+  selectedAdapterKey = key;
+  adapterSelect.value = key;
+  adapterRows().forEach((row) => { row.hidden = row.dataset.adapterKey !== key; });
+}
+
+function refreshAdapterSelector(selected = selectedAdapterKey) {
+  adapterSelect.replaceChildren();
+  adapterRows().forEach((row) => adapterSelect.add(new Option(adapterLabel(row), row.dataset.adapterKey)));
+  adapterSelect.add(new Option("＋ Add new adapter", newAdapterOption));
+  if (!adapterRows().some((row) => row.dataset.adapterKey === selected)) {
+    selected = adapterRows()[0]?.dataset.adapterKey || "";
+  }
+  selectAdapter(selected);
+}
 
 function showMessage(message, isError = false) {
   messageBox.textContent = message;
@@ -40,13 +71,13 @@ function numberInput(value, minimum, maximum) {
   return input;
 }
 
-function checkInput(checked) {
+function checkInput(checked, caption = "Enabled") {
   const input = document.createElement("input");
   input.type = "checkbox";
   input.checked = Boolean(checked);
   const label = document.createElement("label");
   label.className = "check-label";
-  label.append(input, document.createTextNode("Enabled"));
+  label.append(input, document.createTextNode(caption));
   return { input, label };
 }
 
@@ -71,9 +102,17 @@ function addApplication(application = {}) {
   terms.dataset.key = "match_terms";
   const adapter = document.createElement("select");
   adapter.dataset.key = "adapter";
-  adapter.add(new Option("demo adapter", "demo"));
-  adapter.add(new Option("IntelAvatar", "intelavatar"));
-  adapter.value = application.adapter || "demo";
+  adapter.add(new Option("Select an adapter", ""));
+  for (const item of adapterRows()) {
+    const adapterId = item.querySelector('[data-key="id"]').value.trim();
+    const adapterName = item.querySelector('[data-key="name"]').value.trim();
+    if (adapterId) {
+      const option = new Option(adapterName || adapterId, adapterId);
+      option.dataset.adapterKey = item.dataset.adapterKey;
+      adapter.add(option);
+    }
+  }
+  adapter.value = application.adapter || "";
   const concurrency = numberInput(application.max_concurrency || 15, 1, 64);
   concurrency.dataset.key = "max_concurrency";
   const timeout = numberInput(application.timeout_seconds || 900, 1, 86400);
@@ -94,7 +133,7 @@ function addApplication(application = {}) {
   refreshTestApplications();
 }
 
-function addField(field = {}) {
+function addField(field = {}, container, locked = false, allowZip = false) {
   const row = document.createElement("div");
   row.className = "editor-row field-row";
   const name = textInput(field.name || "", "field_name");
@@ -104,39 +143,117 @@ function addField(field = {}) {
   const type = document.createElement("select");
   type.dataset.key = "type";
   [["text", "Single-line text"], ["textarea", "Multiline text"], ["datetime", "Date and time"]].forEach(([value, title]) => type.add(new Option(title, value)));
+  if (allowZip) type.add(new Option("ZIP file", "zip"));
   type.value = field.type || "text";
   const maxLength = numberInput(field.max_length || 1000, 1, 100000);
   maxLength.dataset.key = "max_length";
-  const required = checkInput(field.required);
+  const required = checkInput(field.required, "Required");
   required.input.dataset.key = "required";
   const placeholder = textInput(field.placeholder || "", "Placeholder text");
   placeholder.dataset.key = "placeholder";
+  const maxLengthLabel = makeEditorLabel("Character limit", maxLength);
+  const placeholderLabel = makeEditorLabel("Placeholder", placeholder);
+  const updateType = () => {
+    maxLengthLabel.hidden = type.value === "zip";
+    placeholderLabel.hidden = type.value === "zip";
+  };
+  type.addEventListener("change", updateType);
+  updateType();
+  name.readOnly = locked;
+  type.disabled = locked;
+  required.input.disabled = locked;
   row.append(
     makeEditorLabel("Field name", name),
     makeEditorLabel("Label", label),
     makeEditorLabel("Type", type),
-    makeEditorLabel("Character limit", maxLength),
+    maxLengthLabel,
     required.label,
-    makeEditorLabel("Placeholder", placeholder),
-    removeButton(row, "input field"),
+    placeholderLabel,
   );
-  document.querySelector("#fields-list").append(row);
+  if (!locked) row.append(removeButton(row, "input field"));
+  container.append(row);
+}
+
+function addAdapter(adapter = {}) {
+  const row = document.createElement("div");
+  row.className = "editor-row adapter-row";
+  row.dataset.adapterKey = `adapter-${++nextAdapterKey}`;
+  const id = textInput(adapter.id || "", "Adapter ID");
+  id.dataset.key = "id";
+  id.readOnly = Boolean(adapter.id);
+  const name = textInput(adapter.name || "", "Adapter name");
+  name.dataset.key = "name";
+  const kind = document.createElement("input");
+  kind.type = "hidden";
+  kind.dataset.key = "kind";
+  kind.value = adapter.kind || "unconfigured";
+  const status = document.createElement("p");
+  status.className = "muted-note";
+  status.textContent = kind.value === "intelavatar" ? "IntelAvatar backend: ready"
+    : kind.value === "sleep_study" ? "Sleep Study backend: ready"
+    : "Backend not connected: applications using this adapter cannot be enabled.";
+  const fields = document.createElement("div");
+  fields.className = "editor-list adapter-fields";
+  for (const field of adapter.fields || []) {
+    addField(field, fields, kind.value === "intelavatar" && ["time", "question"].includes(field.name), kind.value !== "intelavatar");
+  }
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "text-button";
+  add.textContent = "＋ Add input field";
+  add.addEventListener("click", () => addField({}, fields, false, kind.value !== "intelavatar"));
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "remove-button";
+  remove.textContent = "Remove adapter";
+  remove.addEventListener("click", () => {
+    const used = [...document.querySelectorAll("#applications-list .app-row")]
+      .filter((app) => app.querySelector('[data-key="adapter"]').selectedOptions[0]?.dataset.adapterKey === row.dataset.adapterKey)
+      .map((app) => app.querySelector('[data-key="name"]').value || app.querySelector('[data-key="id"]').value);
+    if (used.length) return showMessage(`Adapter is used by: ${used.join(", ")}. Reassign them before removal.`, true);
+    row.remove();
+    refreshAdapterSelector();
+    refreshAdapterOptions();
+  });
+  row.append(makeEditorLabel("Adapter ID", id), makeEditorLabel("Adapter display name", name),
+    kind, status, fields, add, remove);
+  document.querySelector("#adapters-list").append(row);
+  return row;
+}
+
+function refreshAdapterOptions() {
+  const adapters = adapterRows().map((row) => ({
+    id: row.querySelector('[data-key="id"]').value.trim(),
+    name: row.querySelector('[data-key="name"]').value.trim(),
+    key: row.dataset.adapterKey,
+  }));
+  document.querySelectorAll("#applications-list .app-row select[data-key='adapter']").forEach((select) => {
+    const selectedKey = select.selectedOptions[0]?.dataset.adapterKey;
+    const selectedValue = select.value;
+    select.replaceChildren(new Option("Select an adapter", ""));
+    adapters.filter((item) => item.id || item.key === selectedKey).forEach((item) => {
+      const option = new Option(item.name || item.id || "New adapter", item.id);
+      option.dataset.adapterKey = item.key;
+      select.add(option);
+    });
+    const option = [...select.options].find((item) => selectedKey ? item.dataset.adapterKey === selectedKey : item.value === selectedValue);
+    if (option) option.selected = true;
+  });
 }
 
 function refreshTestApplications() {
   const selector = document.querySelector("#test-application");
   const selected = selector.value;
   selector.replaceChildren();
-  document.querySelectorAll("#applications-list .app-row").forEach((row) => {
-    const id = row.querySelector('[data-key="id"]').value.trim();
-    const name = row.querySelector('[data-key="name"]').value.trim();
-    const enabled = row.querySelector('[data-key="enabled"]').checked;
-    if (id && enabled) selector.add(new Option(name || id, id));
-  });
+  for (const app of currentSettings?.applications || []) {
+    if (app.enabled) selector.add(new Option(app.name || app.id, app.id));
+  }
   if ([...selector.options].some((option) => option.value === selected)) selector.value = selected;
 }
 
 function renderSettings(settings) {
+  adapterError.hidden = true;
+  const selectedId = adapterRows().find((row) => row.dataset.adapterKey === adapterSelect.value)?.querySelector('[data-key="id"]').value;
   currentSettings = settings;
   document.querySelector("#dns-name").value = settings.network.dns_name || "";
   document.querySelector("#network-host").value = settings.network.host;
@@ -148,11 +265,67 @@ function renderSettings(settings) {
   document.querySelector("#allowed-hosts").value = settings.source_access.allowed_hosts.join("\n");
   document.querySelector("#shared-roots").value = settings.source_access.shared_roots.join("\n");
   document.querySelector("#applications-list").replaceChildren();
-  document.querySelector("#fields-list").replaceChildren();
+  document.querySelector("#adapters-list").replaceChildren();
+  settings.adapters.forEach(addAdapter);
+  const selectedRow = adapterRows().find((row) => row.querySelector('[data-key="id"]').value === selectedId);
+  refreshAdapterSelector(selectedRow?.dataset.adapterKey);
   settings.applications.forEach(addApplication);
-  settings.fields.forEach(addField);
-  renderTestFields(settings.fields);
   refreshTestApplications();
+  renderSelectedTestFields();
+  if (settings.migration_notices?.length) showMessage(settings.migration_notices.join(" "));
+}
+
+function validateAdapterEditors() {
+  const rows = adapterRows();
+  if (!rows.length || rows.length > 20) {
+    showMessage("Configure between 1 and 20 adapters.", true);
+    return false;
+  }
+  const ids = new Set();
+  for (const row of rows) {
+    const id = row.querySelector('[data-key="id"]');
+    const name = row.querySelector('[data-key="name"]');
+    const fail = (control, detail) => {
+      selectAdapter(row.dataset.adapterKey);
+      const message = `Adapter ${id.value.trim() || "(new)"}: ${detail}`;
+      adapterError.textContent = message;
+      adapterError.hidden = false;
+      showMessage(message, true);
+      control.focus();
+      return false;
+    };
+    const value = id.value.trim();
+    if (!/^[a-zA-Z0-9_-]{1,40}$/.test(value) || ids.has(value)) return fail(id, "ID must be unique and contain 1–40 letters, numbers, underscores, or hyphens.");
+    ids.add(value);
+    if (!name.value.trim() || name.value.trim().length > 100) return fail(name, "Name must contain 1–100 characters.");
+    const fields = [...row.querySelectorAll(".field-row")];
+    if (fields.length > 50) return fail(row.querySelector(".adapter-fields button") || name, "At most 50 input fields are supported.");
+    const names = new Set();
+    let zipCount = 0;
+    for (const field of fields) {
+      const fieldName = field.querySelector('[data-key="name"]');
+      const label = field.querySelector('[data-key="label"]');
+      const limit = field.querySelector('[data-key="max_length"]');
+      const type = field.querySelector('[data-key="type"]');
+      const fieldValue = fieldName.value.trim();
+      if (!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(fieldValue) || names.has(fieldValue) || ["file", "source"].includes(fieldValue)) {
+        return fail(fieldName, `Invalid or duplicate input field name: ${fieldValue || "(empty)"}.`);
+      }
+      names.add(fieldValue);
+      if (!label.value.trim() || label.value.trim().length > 100) return fail(label, `Input field ${fieldValue}: label must contain 1–100 characters.`);
+      if (type.value === "zip" && ++zipCount > 2) return fail(type, "At most two additional ZIP fields are supported.");
+      if (!Number.isInteger(Number(limit.value)) || !limit.value || Number(limit.value) < 1 || Number(limit.value) > 100000) {
+        return fail(limit, `Input field ${fieldValue}: character limit must be between 1 and 100000.`);
+      }
+    }
+  }
+  return true;
+}
+
+function renderSelectedTestFields() {
+  const app = currentSettings.applications.find((item) => item.id === document.querySelector("#test-application").value);
+  const adapter = app && currentSettings.adapters.find((item) => item.id === app.adapter);
+  renderTestFields(adapter?.fields || []);
 }
 
 function renderTestFields(fields) {
@@ -170,6 +343,7 @@ function renderTestFields(fields) {
     control.placeholder = field.placeholder || "";
     control.required = field.required;
     if (field.type === "textarea") control.rows = 3;
+    else if (field.type === "zip") { control.type = "file"; control.accept = ".zip,application/zip"; }
     else control.type = "text";
     wrapper.append(title, control);
     container.append(wrapper);
@@ -186,13 +360,18 @@ function collectSettings() {
     max_concurrency: Number(row.querySelector('[data-key="max_concurrency"]').value),
     timeout_seconds: Number(row.querySelector('[data-key="timeout_seconds"]').value),
   }));
-  const fields = [...document.querySelectorAll("#fields-list .field-row")].map((row) => ({
+  const adapters = [...document.querySelectorAll("#adapters-list .adapter-row")].map((adapter) => ({
+    id: adapter.querySelector('[data-key="id"]').value.trim(),
+    name: adapter.querySelector('[data-key="name"]').value.trim(),
+    kind: adapter.querySelector('[data-key="kind"]').value,
+    fields: [...adapter.querySelectorAll(".field-row")].map((row) => ({
     name: row.querySelector('[data-key="name"]').value.trim(),
     label: row.querySelector('[data-key="label"]').value.trim(),
     type: row.querySelector('[data-key="type"]').value,
     required: row.querySelector('[data-key="required"]').checked,
     max_length: Number(row.querySelector('[data-key="max_length"]').value),
     placeholder: row.querySelector('[data-key="placeholder"]').value,
+    })),
   }));
   return {
     network: {
@@ -207,7 +386,8 @@ function collectSettings() {
       max_queue: Number(document.querySelector("#max-queue").value),
     },
     applications,
-    fields,
+    adapters,
+    migration_notices: currentSettings.migration_notices || [],
     source_access: {
       allowed_hosts: lineList(document.querySelector("#allowed-hosts").value),
       shared_roots: lineList(document.querySelector("#shared-roots").value),
@@ -271,13 +451,33 @@ document.querySelector("#logout-button").addEventListener("click", async () => {
 });
 
 document.querySelector("#add-application").addEventListener("click", () => addApplication());
-document.querySelector("#add-field").addEventListener("click", () => addField());
+adapterSelect.addEventListener("change", () => {
+  if (adapterSelect.value !== newAdapterOption) {
+    selectAdapter(adapterSelect.value);
+    return;
+  }
+  if (adapterRows().length >= 20) {
+    refreshAdapterSelector();
+    showMessage("At most 20 adapters are supported.", true);
+    return;
+  }
+  const row = addAdapter();
+  refreshAdapterSelector(row.dataset.adapterKey);
+  row.querySelector('[data-key="id"]').focus();
+});
+document.querySelector("#adapters-list").addEventListener("input", () => {
+  refreshAdapterSelector();
+  refreshAdapterOptions();
+});
+document.querySelector("#test-application").addEventListener("change", renderSelectedTestFields);
 document.querySelector("#applications-list").addEventListener("input", refreshTestApplications);
 document.querySelector("#applications-list").addEventListener("change", refreshTestApplications);
 
 settingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   showMessage("");
+  adapterError.hidden = true;
+  if (!validateAdapterEditors() || !settingsForm.reportValidity()) return;
   try {
     const response = await getJson("/api/admin/settings", {
       method: "PUT",
@@ -296,11 +496,15 @@ document.querySelector("#test-form").addEventListener("submit", async (event) =>
   const output = document.querySelector("#test-result");
   const file = document.querySelector("#test-file").files[0];
   if (!file) return;
-  const fields = Object.fromEntries([...document.querySelectorAll("#test-fields [name]")].map((control) => [control.name, control.value]));
+  const controls = [...document.querySelectorAll("#test-fields [name]")];
+  const fields = Object.fromEntries(controls.filter((control) => control.type !== "file").map((control) => [control.name, control.value]));
   const data = new FormData();
   data.set("application_id", document.querySelector("#test-application").value);
   data.set("source_kind", "upload");
   data.set("fields_json", JSON.stringify(fields));
+  controls.filter((control) => control.type === "file" && control.files.length).forEach((control) => {
+    data.set(`file_field:${control.name}`, control.files[0], control.files[0].name);
+  });
   data.set("upload", file, file.name);
   output.textContent = "Submitting test task...";
   try {

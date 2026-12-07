@@ -131,7 +131,7 @@ class TaskManager:
             if task_id in self.tasks
         )
         avatar_running = any(
-            self.tasks[task_id].payload.get("application_adapter") == "intelavatar"
+            self.tasks[task_id].payload.get("application_adapter") in {"intelavatar", "sleep_study"}
             for task_id in self.running
             if task_id in self.tasks
         )
@@ -142,7 +142,7 @@ class TaskManager:
                 return self._take_next_schedulable()
             app_id = str(task.payload.get("application_id", "__default__"))
             app_limit = self.app_concurrency_limits.get(app_id, self.max_concurrency)
-            uses_avatar = task.payload.get("application_adapter") == "intelavatar"
+            uses_avatar = task.payload.get("application_adapter") in {"intelavatar", "sleep_study"}
             if running_counts[app_id] < app_limit and not (uses_avatar and avatar_running):
                 del self.queue[index]
                 return task_id

@@ -6,12 +6,18 @@ import shutil
 import socket
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 
 class SourceError(ValueError):
     pass
+
+
+def validate_zip_file(path: Path, name: str, label: str) -> None:
+    if not name.casefold().endswith(".zip") or not zipfile.is_zipfile(path):
+        raise SourceError(f"{label} must be a valid ZIP file with a .zip extension.")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

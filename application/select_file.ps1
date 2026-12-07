@@ -17,6 +17,8 @@ public static class AvatarFileDialog {
 '@
 $path = $env:MCP_AVATAR_INPUT_FILE
 $avatarPid = [int]$env:MCP_AVATAR_PID
+$dialogTitle = $env:MCP_AVATAR_DIALOG_TITLE
+if (-not $dialogTitle) { $dialogTitle = 'Select local analysis file' }
 if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Input file does not exist.' }
 function Test-AvatarDescendant([int]$processId) {
     while ($processId -gt 0) {
@@ -29,7 +31,7 @@ function Test-AvatarDescendant([int]$processId) {
 }
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $condition = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::NameProperty, 'Select local analysis file')
+    [System.Windows.Automation.AutomationElement]::NameProperty, $dialogTitle)
 $dialog = $null
 for ($attempt = 0; $attempt -lt 120; $attempt++) {
     $dialogs = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)

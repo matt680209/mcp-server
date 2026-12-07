@@ -5,3 +5,4 @@ mcp>=2.3,<3
 playwright>=1.47,<2
 psutil>=6,<8
 markdown-it-py>=3,<5
+markdownify>=1.2,<2

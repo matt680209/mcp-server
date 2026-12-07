@@ -24,7 +24,7 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
             first = await manager.submit("session-a", "test", {"application_id": "a", "application_adapter": "intelavatar", "wait": True})
             first_execution = manager.running[first.task_id]
             await asyncio.wait_for(started.wait(), 1)
-            queued = await manager.submit("session-a", "test", {"application_id": "b", "application_adapter": "intelavatar"}, timeout_seconds=1)
+            queued = await manager.submit("session-a", "test", {"application_id": "b", "application_adapter": "sleep_study"}, timeout_seconds=1)
             other = await manager.submit("session-a", "test", {"application_id": "c", "application_adapter": "demo"})
             other_execution = manager.running[other.task_id]
             await asyncio.wait_for(other_execution, 1)

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import asyncio
 import hmac
+import copy
 import os
 import secrets
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from application.analyzer import ApplicationRouter
 from application.config import SettingsStore
-from application.sources import SourceError, acquire_source
+from application.fields import adapter_for, validate_fields, validate_file_fields
+from application.sources import SourceError, acquire_source, validate_zip_file
 from task_manager.manager import TaskLimitError, TaskManager, TaskNotFoundError
 
 
@@ -35,44 +37,24 @@ def create_mcp_server(
         time_value: str,
         application_id: str | None = None,
     ) -> dict[str, Any]:
-        token = secrets.token_hex(12)
-        source_dir = mcp_uploads / token
-        source_dir.mkdir(parents=True, exist_ok=False)
-        source_path = source_dir / "mcp-input.txt"
-        await asyncio.to_thread(source_path.write_text, log_text, encoding="utf-8")
         configured_apps = settings.settings["applications"]
-        if application_id:
-            configured_apps = [item for item in configured_apps if item["id"] == application_id]
-        if not configured_apps:
-            raise ValueError("The requested application is not configured.")
-        selected_app = application_router.select_application(
-            configured_apps,
-            "mcp-input.txt",
-            question,
-            application_id,
-        )
-        payload = {
-            "source_path": str(source_path),
-            "source_name": "mcp-input.txt",
-            "fields": {"time": time_value, "question": question},
-            "applications": configured_apps,
-            "application_id": selected_app["id"],
-            "application_adapter": selected_app["adapter"],
-            "result_dir": str(data_root / "results" / "{task_id}"),
-        }
         try:
-            task = await manager.submit(
-                "mcp",
-                kind,
-                payload,
-                selected_app["timeout_seconds"],
-            )
-        except Exception:
-            for path in source_dir.glob("*"):
-                path.unlink(missing_ok=True)
-            source_dir.rmdir()
-            raise
-        return {"task_id": task.task_id, "status": task.status, "message": task.message}
+            selected = application_router.select_application(configured_apps, "mcp-input.txt", question, application_id)
+            adapter = adapter_for(settings.settings, selected)
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        if adapter["kind"] == "intelavatar":
+            raise ToolError("IntelAvatar requires a ZIP file; use analyze_file instead of text input.")
+        raise ToolError(f"Adapter type {adapter['kind']} does not support text input.")
+
+    @server.tool()
+    async def list_applications() -> dict[str, Any]:
+        """List enabled applications and their adapter-specific input field definitions."""
+        return {"applications": [
+            {"id": app["id"], "name": app["name"], "adapter": app["adapter"],
+             "fields": adapter_for(settings.settings, app)["fields"]}
+            for app in settings.settings["applications"] if app["enabled"]
+        ]}
 
     @server.tool()
     async def analyze_log(log_text: str, question: str = "", time_value: str = "") -> dict[str, Any]:
@@ -81,40 +63,78 @@ def create_mcp_server(
 
     @server.tool()
     async def analyze_file(
-        source_kind: str,
-        source_value: str,
         application_id: str,
-        question: str,
-        time_value: str,
+        source_kind: str = "",
+        source_value: str = "",
+        question: str | None = None,
+        time_value: str | None = None,
+        fields: dict[str, str] | None = None,
+        file_fields: dict[str, dict[str, str]] | None = None,
     ) -> dict[str, Any]:
-        """Submit an allowed URL or shared-folder file to an enabled application."""
-        if source_kind not in {"url", "shared"}:
-            raise ToolError("File source must be 'url' or 'shared'.")
+        """Submit a file and optional ZIP fields. Each file_fields entry has source_kind and source_value."""
         if not application_id:
             raise ToolError("Select an enabled application.")
         applications = settings.settings["applications"]
         try:
-            selected = application_router.select_application(applications, "", question, application_id)
+            supplied = dict(fields or {})
+            for name, value in (("question", question), ("time", time_value)):
+                if value is not None:
+                    if name in supplied and supplied[name] != value:
+                        raise ValueError(f"Conflicting values for {name}.")
+                    supplied[name] = value
+            selected = application_router.select_application(applications, "", supplied.get("question", ""), application_id)
+            adapter = adapter_for(settings.settings, selected)
+            has_primary = bool(source_kind or source_value)
+            if has_primary and (source_kind not in {"url", "shared"} or not source_value.strip()):
+                raise ValueError("File source requires source_kind (url or shared) and source_value.")
+            if not has_primary and adapter["kind"] != "sleep_study":
+                raise ValueError("A primary file source is required.")
+            validated = validate_fields(supplied, adapter["fields"])
+            file_sources = file_fields if file_fields is not None else {}
+            validate_file_fields(file_sources, adapter["fields"])
+            for name, file_source in file_sources.items():
+                if set(file_source) != {"source_kind", "source_value"} or file_source["source_kind"] not in {"url", "shared"} or not file_source["source_value"].strip():
+                    raise ValueError(f"File field {name} requires source_kind (url or shared) and source_value.")
+            if not has_primary and "sleep_study_report" not in file_sources:
+                raise ValueError("Provide a Sleep Study HTML file or ZIP archive.")
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         source_dir = mcp_uploads / secrets.token_hex(12)
         source_dir.mkdir(parents=True, exist_ok=False)
         try:
-            source_path, source_name = await acquire_source(
-                source_kind, source_value, source_dir,
-                settings.settings["source_access"]["allowed_hosts"],
-                settings.settings["source_access"]["shared_roots"],
-            )
+            source_path = None
+            source_name = ""
+            if has_primary:
+                source_path, source_name = await acquire_source(
+                    source_kind, source_value, source_dir,
+                    settings.settings["source_access"]["allowed_hosts"],
+                    settings.settings["source_access"]["shared_roots"],
+                )
+            extra_files = {}
+            extra_dir = Path(tempfile.mkdtemp(prefix="files-", dir=source_dir)) if file_sources else source_dir
+            for index, (name, file_source) in enumerate(file_sources.items()):
+                destination, filename = await acquire_source(
+                    file_source["source_kind"], file_source["source_value"], extra_dir / str(index),
+                    settings.settings["source_access"]["allowed_hosts"], settings.settings["source_access"]["shared_roots"],
+                )
+                definition = next(item for item in adapter["fields"] if item["name"] == name)
+                validate_zip_file(destination, filename, definition["label"])
+                extra_files[name] = {"path": str(destination), "name": filename}
+            if not source_path:
+                source_name = extra_files["sleep_study_report"]["name"]
             task = await manager.submit(
                 "mcp",
                 "analyze_log",
                 {
-                    "source_path": str(source_path),
+                    "source_path": str(source_path) if source_path else "",
                     "source_name": source_name,
-                    "fields": {"time": time_value, "question": question},
-                    "applications": [selected],
+                    "fields": validated,
+                    "file_fields": extra_files,
+                    "applications": [copy.deepcopy(selected)],
                     "application_id": selected["id"],
-                    "application_adapter": selected["adapter"],
+                    "application_adapter": adapter["kind"],
+                    "adapter_kind": adapter["kind"],
+                    "adapter_snapshot": copy.deepcopy(adapter),
                     "result_dir": str(data_root / "results" / "{task_id}"),
                 },
                 selected["timeout_seconds"],

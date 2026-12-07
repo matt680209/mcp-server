@@ -218,10 +218,14 @@ async def _select_local_file(page: Page, source: Path, avatar_pid: int) -> None:
         raise RuntimeError("IntelAvatar selected a different file than the requested upload.")
 
 
-async def _skip_case(page: Page) -> None:
+async def _skip_case(page: Page, *, delay_seconds: float = 0) -> None:
     button = page.get_by_role("button", name="This log has no case", exact=True)
     await button.wait_for(state="visible", timeout=30000)
+    if delay_seconds:
+        await asyncio.sleep(delay_seconds)
     await button.click()
+    if delay_seconds:
+        await asyncio.sleep(delay_seconds)
     await page.get_by_role("button", name="Click again to confirm", exact=True).click()
     await page.locator(".ips-prompt-overlay").wait_for(state="hidden", timeout=30000)
 

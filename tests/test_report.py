@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from application.report import build_report, save_report
+from application.report import build_report, build_sleep_study_report, save_report
 
 
 class ReportTests(unittest.TestCase):
@@ -38,6 +38,35 @@ class ReportTests(unittest.TestCase):
         report = build_report(raw)
         self.assertEqual(report["markdown"], raw["data"])
         self.assertIn("<strong>Answer</strong>", report["html"])
+
+    def test_sleep_study_html_becomes_formatted_portable_report(self) -> None:
+        raw = {"type": "text", "data": (
+            '<section class="ss-report"><header><h2>Sleep Study report</h2></header>'
+            '<section><span>OVERALL FINDING</span><p>Summary &amp; details</p></section>'
+            '<section><span>CROSS-CHECK</span><h3>Sleep Study vs driver log</h3>'
+            '<ul><li>Finding one</li></ul>'
+            '<details><summary>Evidence</summary><p>Expanded details</p></details>'
+            '<table><thead><tr><th>Session</th><th>Result</th></tr></thead>'
+            '<tbody><tr><td>1</td><td>A | B</td></tr></tbody></table>'
+            '<script>alert(1)</script></section></section>'
+        )}
+        report = build_sleep_study_report(raw)
+        self.assertEqual(report["raw"], raw)
+        self.assertEqual(report["source"], "sleep_study")
+        self.assertIn("## Sleep Study report", report["markdown"])
+        self.assertIn("OVERALL FINDING", report["markdown"])
+        self.assertIn("CROSS-CHECK", report["markdown"])
+        self.assertIn("Expanded details", report["markdown"])
+        self.assertIn(r"A \| B", report["markdown"])
+        self.assertNotIn("<section", report["markdown"])
+        self.assertNotIn("alert(1)", report["markdown"])
+        self.assertIn("<table>", report["html"])
+        self.assertNotIn("<script>", report["html"])
+        with tempfile.TemporaryDirectory() as directory:
+            files = save_report(Path(directory), report["markdown"], report)
+            self.assertEqual(Path(files[0]["path"]).read_text(encoding="utf-8"), report["markdown"])
+            self.assertEqual(Path(files[1]["path"]).read_text(encoding="utf-8"), report["markdown"])
+            self.assertEqual(json.loads(Path(files[2]["path"]).read_text(encoding="utf-8"))["raw"], raw)
 
     def test_saved_files_preserve_raw_result_and_markdown(self) -> None:
         raw = {"type": "report", "data": {"markdown_summary": "## Detail\n\n| A | B |\n|---|---|\n|1|2|", "extra": ["完整"]}}

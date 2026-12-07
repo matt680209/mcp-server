@@ -1,7 +1,7 @@
 {
   "network": {
     "dns_name": "www.avatarmcp.intel.com",
-    "host": "127.0.0.1",
+    "host": "10.225.40.127",
     "port": 80
   },
   "limits": {
@@ -23,40 +23,54 @@
     {
       "id": "0002",
       "name": "Sleep Study",
-      "adapter": "demo",
-      "match_terms": [],
-      "enabled": true,
-      "max_concurrency": 15,
-      "timeout_seconds": 900
-    },
-    {
-      "id": "0003",
-      "name": "BT",
-      "adapter": "demo",
+      "adapter": "sleep-study",
       "match_terms": [],
       "enabled": true,
       "max_concurrency": 15,
       "timeout_seconds": 900
     }
   ],
-  "fields": [
+  "adapters": [
     {
-      "name": "time",
-      "label": "Date and time",
-      "type": "datetime",
-      "required": false,
-      "max_length": 40,
-      "placeholder": "2026/11/09 13:25:10"
+      "id": "intelavatar",
+      "name": "IntelAvatar",
+      "kind": "intelavatar",
+      "fields": [
+        {
+          "name": "time",
+          "label": "Date and time",
+          "type": "datetime",
+          "required": false,
+          "max_length": 40,
+          "placeholder": "2026/11/09 13:25:10"
+        },
+        {
+          "name": "question",
+          "label": "Your question",
+          "type": "textarea",
+          "required": true,
+          "max_length": 10000,
+          "placeholder": "Describe what you want analyzed"
+        }
+      ]
     },
     {
-      "name": "question",
-      "label": "Your question",
-      "type": "textarea",
-      "required": true,
-      "max_length": 10000,
-      "placeholder": "Describe what you want analyzed"
+      "id": "sleep-study",
+      "name": "Sleep Study",
+      "kind": "sleep_study",
+      "fields": [
+        {
+          "name": "sleep_study_report",
+          "label": "sleep study report",
+          "type": "zip",
+          "required": false,
+          "max_length": 1000,
+          "placeholder": ""
+        }
+      ]
     }
   ],
+  "migration_notices": [],
   "source_access": {
     "allowed_hosts": [],
     "shared_roots": []

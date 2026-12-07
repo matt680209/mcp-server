@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hmac
 import json
 import os
 import re
 import secrets
 import shutil
+import tempfile
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -17,10 +18,12 @@ from urllib.parse import quote
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from application.analyzer import ApplicationRouter
 from application.config import SettingsStore
-from application.sources import SourceError, acquire_source, store_upload
+from application.fields import adapter_for, validate_fields, validate_file_fields
+from application.sources import SourceError, acquire_source, store_upload, validate_zip_file
 from mcp_tools.mcp_server import create_mcp_server
 from task_manager.manager import TaskLimitError, TaskManager, TaskNotFoundError
 
@@ -134,12 +137,15 @@ async def session_info(request: Request) -> dict[str, Any]:
 
 @app.get("/api/form-config")
 async def public_form_config() -> dict[str, Any]:
+    adapters = {item["id"]: item for item in SETTINGS.settings["adapters"]}
     return {
-        "fields": SETTINGS.settings["fields"],
         "applications": [
-            {"id": item["id"], "name": item["name"]}
+            {"id": item["id"], "name": item["name"], "fields": adapters[item["adapter"]]["fields"],
+             "enabled": item["enabled"], "primary_optional": adapters[item["adapter"]]["kind"] == "sleep_study"}
             for item in SETTINGS.settings["applications"]
-            if item["enabled"]
+            if item["enabled"] or (
+                item["adapter"] in adapters and adapters[item["adapter"]]["kind"] == "unconfigured"
+            )
         ],
     }
 
@@ -168,18 +174,30 @@ async def _submit_request(
         submitted_fields = json.loads(fields_json or "{}")
     except json.JSONDecodeError as exc:
         raise HTTPException(422, "Input fields must be valid JSON.") from exc
-    fields = _validate_fields(submitted_fields)
     input_token = secrets.token_hex(12)
     source_dir = UPLOADS_ROOT / input_token
     try:
+        explicit_app = next(
+            (item for item in SETTINGS.settings["applications"] if item["id"] == application_id and item["enabled"]),
+            None,
+        )
+        allows_missing_primary = bool(
+            explicit_app and adapter_for(SETTINGS.settings, explicit_app)["kind"] == "sleep_study"
+        )
+        source_path = None
+        source_name = ""
         if source_kind == "upload":
             if upload is None or not upload.filename:
-                raise HTTPException(422, "Choose one file to upload.")
-            source_dir.mkdir(parents=True, exist_ok=False)
-            filename = upload.filename.replace("\\", "/").rsplit("/", 1)[-1]
-            safe_filename = "".join(char for char in filename if char.isprintable() and char not in '<>:"/\\|?*')[:180] or "input-file"
-            source_path = source_dir / safe_filename
-            source_name = await store_upload(upload, source_path)
+                if not allows_missing_primary:
+                    raise HTTPException(422, "Choose one file to upload.")
+            else:
+                source_dir.mkdir(parents=True, exist_ok=False)
+                filename = upload.filename.replace("\\", "/").rsplit("/", 1)[-1]
+                safe_filename = "".join(char for char in filename if char.isprintable() and char not in '<>:"/\\|?*')[:180] or "input-file"
+                source_path = source_dir / safe_filename
+                source_name = await store_upload(upload, source_path)
+        elif not source_value and allows_missing_primary and source_kind in {"url", "shared"}:
+            pass
         else:
             source_path, source_name = await acquire_source(
                 source_kind,
@@ -194,18 +212,50 @@ async def _submit_request(
         selected_app = ROUTER.select_application(
             apps,
             source_name,
-            fields.get("question", ""),
+            str(submitted_fields.get("question", "")) if isinstance(submitted_fields, dict) else "",
             application_id,
         )
-        if selected_app["adapter"] == "intelavatar" and not str(submitted_fields.get("time", "")).strip():
-            fields["time"] = ""
+        try:
+            adapter = adapter_for(SETTINGS.settings, selected_app)
+            fields = validate_fields(submitted_fields, adapter["fields"])
+            file_uploads = {}
+            for key, value in (await request.form()).multi_items():
+                if key.startswith("file_field:"):
+                    name = key.removeprefix("file_field:")
+                    if name in file_uploads or not isinstance(value, StarletteUploadFile) or not value.filename:
+                        raise ValueError(f"Invalid or duplicate file field: {name}.")
+                    file_uploads[name] = value
+            validate_file_fields(file_uploads, adapter["fields"])
+            if not source_path and "sleep_study_report" not in file_uploads:
+                raise ValueError("Provide a Sleep Study HTML file or ZIP archive.")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        file_fields = {}
+        if file_uploads:
+            source_dir.mkdir(parents=True, exist_ok=True)
+            extra_dir = Path(tempfile.mkdtemp(prefix="files-", dir=source_dir))
+            for index, (name, extra_upload) in enumerate(file_uploads.items()):
+                destination_dir = extra_dir / str(index)
+                destination_dir.mkdir()
+                filename = extra_upload.filename.replace("\\", "/").rsplit("/", 1)[-1]
+                safe_name = "".join(char for char in filename if char.isprintable() and char not in '<>:"/\\|?*')[:180] or "input-file"
+                destination = destination_dir / safe_name
+                await store_upload(extra_upload, destination)
+                definition = next(item for item in adapter["fields"] if item["name"] == name)
+                validate_zip_file(destination, filename, definition["label"])
+                file_fields[name] = {"path": str(destination), "name": filename}
+        if source_path is None:
+            source_name = file_fields["sleep_study_report"]["name"]
         payload = {
-            "source_path": str(source_path),
+            "source_path": str(source_path) if source_path else "",
             "source_name": source_name,
             "fields": fields,
-            "applications": apps,
+            "file_fields": file_fields,
+            "applications": copy.deepcopy(apps),
             "application_id": selected_app["id"],
-            "application_adapter": selected_app["adapter"],
+            "application_adapter": adapter["kind"],
+            "adapter_kind": adapter["kind"],
+            "adapter_snapshot": copy.deepcopy(adapter),
             "result_dir": str(RESULTS_ROOT / "{task_id}"),
         }
         task = await MANAGER.submit(
@@ -391,39 +441,6 @@ def _require_admin(request: Request) -> None:
     if expiry <= time.time():
         ADMIN_SESSIONS.pop(token, None)
         raise HTTPException(401, "Administrator login required.")
-
-
-def _validate_fields(values: Any) -> dict[str, str]:
-    if not isinstance(values, dict):
-        raise HTTPException(422, "Input fields must be an object.")
-    definitions = SETTINGS.settings["fields"]
-    allowed = {item["name"] for item in definitions}
-    if set(values) - allowed:
-        raise HTTPException(422, "Unexpected input field.")
-    validated: dict[str, str] = {}
-    for definition in definitions:
-        name = definition["name"]
-        value = values.get(name, "")
-        if not isinstance(value, str):
-            raise HTTPException(422, f"{definition['label']} must be text.")
-        value = value.strip() if definition["type"] != "textarea" else value
-        if len(value) > definition["max_length"]:
-            raise HTTPException(422, f"{definition['label']} is too long.")
-        if definition["required"] and not value.strip():
-            raise HTTPException(422, f"{definition['label']} is required.")
-        if definition["type"] == "datetime" and not value.strip():
-            value = datetime.now().astimezone().strftime("%Y/%m/%d %H:%M:%S")
-        elif definition["type"] == "datetime":
-            value = _complete_time(value)
-        validated[name] = value
-    return validated
-
-
-def _complete_time(value: str) -> str:
-    match = re.fullmatch(r"(\d{4}/\d{1,2}/\d{1,2})\s+(\d{1,2}:\d{1,2})", value.strip())
-    if match:
-        return f"{match.group(1)} {match.group(2)}:00"
-    return value
 
 
 def _public_result(result: dict[str, Any]) -> dict[str, Any]:

@@ -170,9 +170,12 @@ h2 { margin: 11px 0 0; font-family: "Space Grotesk", "DM Sans", sans-serif; font
 .settings-grid input, .settings-grid textarea { font-size: 12px; }
 .editor-list { display: grid; gap: 8px; }
 .editor-row { padding: 12px; display: grid; gap: 9px; border: 1px solid var(--line); background: var(--surface); }
+.adapter-selector { display: grid; gap: 7px; max-width: 440px; margin-bottom: 12px; }
+.adapter-row[hidden] { display: none; }
 .app-row { grid-template-columns: minmax(85px, .7fr) minmax(95px, .9fr) minmax(120px, 1.3fr) minmax(85px, .7fr) minmax(80px, .65fr) minmax(90px, .7fr) auto auto; align-items: end; }
 .field-row { grid-template-columns: minmax(90px, .8fr) minmax(100px, 1fr) minmax(105px, 1fr) minmax(95px, .7fr) minmax(85px, .65fr) minmax(110px, 1fr) auto auto; align-items: end; }
 .editor-row label { display: grid; gap: 5px; min-width: 0; }
+.editor-row label[hidden] { display: none; }
 .editor-row .field-label { font-size: 10px; }
 .editor-row input, .editor-row select { padding: 8px; font-size: 11px; }
 .check-label { display: flex !important; align-items: center; min-height: 36px; gap: 6px !important; color: var(--muted); font-size: 10px; }

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from markdown_it import MarkdownIt
+from markdownify import markdownify
 
 
 _MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table")
@@ -68,6 +69,19 @@ def build_report(result: dict[str, Any]) -> dict[str, Any]:
         "markdown": markdown,
         "html": _MARKDOWN.render(markdown),
     }
+
+
+def build_sleep_study_report(result: dict[str, Any]) -> dict[str, Any]:
+    data = result.get("data")
+    if result.get("type") != "text" or not isinstance(data, str) or not data.strip():
+        raise ValueError("Sleep Study returned an invalid report.")
+    markdown = markdownify(data, heading_style="ATX", escape_misc=True).strip()
+    if not markdown:
+        raise ValueError("Sleep Study returned an empty report.")
+    report = build_report({"type": "text", "data": markdown})
+    report["source"] = "sleep_study"
+    report["raw"] = result
+    return report
 
 
 def save_report(result_dir: Path, text: str, report: dict[str, Any]) -> list[dict[str, Any]]:
